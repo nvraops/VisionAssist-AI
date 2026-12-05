@@ -15,6 +15,7 @@ const HOW_TO_USE_SPEECH = [
   'Visual Only mode keeps the camera and boxes on screen with voice announcements muted.',
   'Read Text mode captures printed text in English or Tamil and reads it aloud. Tap Stop Speech anytime to silence playback.',
   'Where supported, tap Voice Command and say look around, read, capture, stop, English, or Tamil.',
+  'Privacy: your camera feed is processed locally on your device and is never uploaded.',
   DISCLAIMER_TEXT,
 ].join(' ');
 
@@ -89,6 +90,10 @@ export function HowToUseModal({
               or &ldquo;Tamil&rdquo;.
             </li>
           </ul>
+          <p className="guide-disclaimer">
+            <strong>Privacy:</strong> Your camera feed is processed locally on
+            this device and is never uploaded.
+          </p>
           <p className="guide-disclaimer">{DISCLAIMER_TEXT}</p>
         </div>
 

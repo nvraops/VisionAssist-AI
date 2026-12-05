@@ -2,6 +2,8 @@
 
 Offline-capable assistive vision web app built with React, TypeScript, Vite, and `vite-plugin-pwa` for blind and low-vision users. Object detection and OCR run locally in the browser using self-hosted models and WebGL/WebAssembly backends.
 
+> **Privacy:** The camera feed is processed entirely on your device and is never uploaded to any server.
+
 > **Safety Notice:** VisionAssist Lite is an experimental assistive aid only. It is **not** a replacement for a white cane, guide dog, or human assistance, and must not be relied upon for traffic crossings, stairs, drop-offs, or safety-critical navigation.
 
 ## Features

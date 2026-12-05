@@ -537,6 +537,10 @@
   color: var(--text);
 }
 
+.guide-disclaimer + .guide-disclaimer {
+  margin-top: 10px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .btn:active:not(:disabled) {
     transform: none;
