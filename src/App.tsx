@@ -1,6 +1,7 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera } from './components/Camera';
 import { DebugPanel } from './components/DebugPanel';
+import { HowToUseModal } from './components/HowToUseModal';
 import { ModeBar } from './components/ModeBar';
 import { OcrPanel } from './components/OcrPanel';
 import { SafetyDisclaimer } from './components/SafetyDisclaimer';
@@ -8,7 +9,9 @@ import { SettingsPanel } from './components/SettingsPanel';
 import { type AppMode, StatusBanner } from './components/StatusBanner';
 import { useCamera } from './hooks/useCamera';
 import { useDetector } from './hooks/useDetector';
+import { useInstallPrompt } from './hooks/useInstallPrompt';
 import { type OcrLanguage, type OcrResult, useOcr } from './hooks/useOcr';
+import { usePwaUpdate } from './hooks/usePwaUpdate';
 import { useSpeech } from './hooks/useSpeech';
 import { useVoiceCommands } from './hooks/useVoiceCommands';
 import {
@@ -51,6 +54,7 @@ export function App() {
   const [isDetectingDesired, setIsDetectingDesired] = useState(false);
   const [isDebugOpen, setIsDebugOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
 
   const announcementTrackerRef = useRef(
@@ -64,6 +68,30 @@ export function App() {
     defaultRate: SPEECH_RATE_VALUES[settings.speechRate],
   });
   const camera = useCamera();
+  const install = useInstallPrompt();
+  const pwaUpdate = usePwaUpdate({
+    onUpdateAvailable: () => {
+      speech.speak('Update available, tap to refresh', {
+        interrupt: true,
+        force: true,
+      });
+    },
+  });
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (isSettingsOpen) {
+        setIsSettingsOpen(false);
+      } else if (isDebugOpen) {
+        setIsDebugOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isDebugOpen, isSettingsOpen]);
 
   const handleDetectorProgressSpeak = useCallback(
     (pct: number) => {
@@ -488,6 +516,8 @@ export function App() {
       ? 'Tap Start Camera to Read Text below, then point at printed text and tap Capture.'
       : 'Tap the large Start Look Around button below to begin detecting objects around you.';
 
+  const hasBlockingModal = !disclaimerAccepted || isGuideOpen;
+
   return (
     <>
       {!disclaimerAccepted && (
@@ -498,10 +528,17 @@ export function App() {
         />
       )}
 
+      <HowToUseModal
+        isOpen={isGuideOpen}
+        vibrationEnabled={settings.vibrationEnabled}
+        onClose={() => setIsGuideOpen(false)}
+        onReadAloud={(text) => speech.speak(text, { interrupt: true, force: true })}
+      />
+
       <div
         className="app-shell"
-        inert={!disclaimerAccepted}
-        aria-hidden={!disclaimerAccepted}
+        inert={hasBlockingModal}
+        aria-hidden={hasBlockingModal}
       >
         <StatusBanner
           detectorStatus={detector.status}
@@ -519,6 +556,7 @@ export function App() {
           error={combinedError}
           isSettingsOpen={isSettingsOpen}
           onToggleSettings={() => {
+            vibrateIfEnabled(settings.vibrationEnabled, 20);
             setIsSettingsOpen((prev) => {
               const next = !prev;
               if (next) setIsDebugOpen(false);
@@ -527,13 +565,40 @@ export function App() {
           }}
           isDebugOpen={isDebugOpen}
           onToggleDebug={() => {
+            vibrateIfEnabled(settings.vibrationEnabled, 20);
             setIsDebugOpen((prev) => {
               const next = !prev;
               if (next) setIsSettingsOpen(false);
               return next;
             });
           }}
+          isGuideOpen={isGuideOpen}
+          onOpenGuide={() => {
+            vibrateIfEnabled(settings.vibrationEnabled, 20);
+            setIsGuideOpen(true);
+          }}
+          canInstall={install.canInstall}
+          onInstallApp={() => {
+            vibrateIfEnabled(settings.vibrationEnabled, 25);
+            void install.promptInstall();
+          }}
         />
+
+        {pwaUpdate.needRefresh && (
+          <div className="update-banner" role="status" aria-live="polite">
+            <button
+              type="button"
+              className="btn btn-update"
+              aria-label="Update available, tap to refresh"
+              onClick={() => {
+                vibrateIfEnabled(settings.vibrationEnabled, 30);
+                void pwaUpdate.applyUpdate();
+              }}
+            >
+              Update available — Tap to refresh
+            </button>
+          </div>
+        )}
 
         <SettingsPanel
           isOpen={isSettingsOpen}

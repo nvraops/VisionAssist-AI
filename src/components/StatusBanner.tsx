@@ -21,6 +21,10 @@ interface StatusBannerProps {
   onToggleSettings: () => void;
   isDebugOpen: boolean;
   onToggleDebug: () => void;
+  isGuideOpen: boolean;
+  onOpenGuide: () => void;
+  canInstall: boolean;
+  onInstallApp: () => void;
 }
 
 export function StatusBanner({
@@ -41,6 +45,10 @@ export function StatusBanner({
   onToggleSettings,
   isDebugOpen,
   onToggleDebug,
+  isGuideOpen,
+  onOpenGuide,
+  canInstall,
+  onInstallApp,
 }: StatusBannerProps) {
   let headline = 'Ready — Tap Start Camera';
   let stateKind: 'idle' | 'loading' | 'active' | 'error' = 'idle';
@@ -114,6 +122,27 @@ export function StatusBanner({
               </div>
             )
           )}
+
+          {canInstall && (
+            <button
+              type="button"
+              className="btn-debug btn-install"
+              aria-label="Install VisionAssist Lite app"
+              onClick={onInstallApp}
+            >
+              Install App
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`btn-debug ${isGuideOpen ? 'is-open' : ''}`}
+            aria-expanded={isGuideOpen}
+            aria-label="Open how to use guide"
+            onClick={onOpenGuide}
+          >
+            Guide
+          </button>
 
           <button
             type="button"
