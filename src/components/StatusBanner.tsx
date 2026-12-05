@@ -1,0 +1,164 @@
+import type { DetectorStatus } from '../hooks/useDetector';
+import type { OcrLanguage, OcrStatus } from '../hooks/useOcr';
+
+export type AppMode = 'look-around' | 'visual-only' | 'read-text';
+
+interface StatusBannerProps {
+  detectorStatus: DetectorStatus;
+  loadingProgress: number;
+  backend: string | null;
+  fps: number;
+  ocrStatus: OcrStatus;
+  ocrProgress: number;
+  ocrLanguage: OcrLanguage;
+  isCameraActive: boolean;
+  isCameraStarting: boolean;
+  mode: AppMode;
+  detectionCount: number;
+  lastSpoken: string;
+  error: string | null;
+  isSettingsOpen: boolean;
+  onToggleSettings: () => void;
+  isDebugOpen: boolean;
+  onToggleDebug: () => void;
+}
+
+export function StatusBanner({
+  detectorStatus,
+  loadingProgress,
+  backend,
+  fps,
+  ocrStatus,
+  ocrProgress,
+  ocrLanguage,
+  isCameraActive,
+  isCameraStarting,
+  mode,
+  detectionCount,
+  lastSpoken,
+  error,
+  isSettingsOpen,
+  onToggleSettings,
+  isDebugOpen,
+  onToggleDebug,
+}: StatusBannerProps) {
+  let headline = 'Ready — Tap Start Camera';
+  let stateKind: 'idle' | 'loading' | 'active' | 'error' = 'idle';
+  let activeProgress: number | null = null;
+  let progressLabel = 'Loading progress';
+
+  if (error) {
+    headline = error;
+    stateKind = 'error';
+  } else if (mode === 'read-text') {
+    if (ocrStatus === 'loading') {
+      const langWord = ocrLanguage === 'tam' ? 'Tamil text reader' : 'text reader';
+      headline = `Loading ${langWord}… ${ocrProgress}%`;
+      stateKind = 'loading';
+      activeProgress = ocrProgress;
+      progressLabel = 'Text reader loading progress';
+    } else if (ocrStatus === 'recognizing') {
+      headline = `Reading text… ${ocrProgress}%`;
+      stateKind = 'loading';
+      activeProgress = ocrProgress;
+      progressLabel = 'Text recognition progress';
+    } else if (isCameraStarting) {
+      headline = 'Starting rear camera…';
+      stateKind = 'loading';
+    } else if (isCameraActive && ocrStatus === 'ready') {
+      headline = 'Read Text • Tap Capture to read';
+      stateKind = 'active';
+    } else {
+      headline = 'Read Text — Tap Start Camera';
+      stateKind = 'idle';
+    }
+  } else if (detectorStatus === 'loading') {
+    headline = `Loading object detection… ${loadingProgress}%`;
+    stateKind = 'loading';
+    activeProgress = loadingProgress;
+    progressLabel = 'Object detection model loading progress';
+  } else if (isCameraStarting) {
+    headline = 'Starting rear camera…';
+    stateKind = 'loading';
+  } else if (isCameraActive && detectorStatus === 'ready') {
+    const modeLabel = mode === 'look-around' ? 'Look Around' : 'Visual Only';
+    const objLabel =
+      detectionCount === 1 ? '1 object' : `${detectionCount} objects`;
+    headline = `${modeLabel} • ${objLabel}`;
+    stateKind = 'active';
+  }
+
+  return (
+    <header className={`status-banner status-${stateKind}`}>
+      <div className="status-top-row">
+        <div
+          className="status-headline"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {headline}
+        </div>
+
+        <div className="status-right">
+          {mode === 'read-text' ? (
+            <div className="status-metrics" aria-label="OCR language">
+              <span>OCR: {ocrLanguage.toUpperCase()}</span>
+            </div>
+          ) : (
+            backend &&
+            detectorStatus === 'ready' && (
+              <div className="status-metrics" aria-label="Performance metrics">
+                <span>{backend.toUpperCase()}</span>
+                {isCameraActive && <span>{fps.toFixed(1)} FPS</span>}
+              </div>
+            )
+          )}
+
+          <button
+            type="button"
+            className={`btn-debug ${isSettingsOpen ? 'is-open' : ''}`}
+            aria-expanded={isSettingsOpen}
+            aria-controls="settings-panel"
+            aria-label={isSettingsOpen ? 'Hide settings' : 'Show settings'}
+            onClick={onToggleSettings}
+          >
+            Settings
+          </button>
+
+          <button
+            type="button"
+            className={`btn-debug ${isDebugOpen ? 'is-open' : ''}`}
+            aria-expanded={isDebugOpen}
+            aria-controls="debug-panel"
+            aria-label={isDebugOpen ? 'Hide debug log' : 'Show debug log'}
+            onClick={onToggleDebug}
+          >
+            Debug
+          </button>
+        </div>
+      </div>
+
+      {activeProgress !== null && (
+        <div
+          className="progress-track"
+          role="progressbar"
+          aria-label={progressLabel}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={activeProgress}
+        >
+          <div
+            className="progress-fill"
+            style={{ width: `${activeProgress}%` }}
+          />
+        </div>
+      )}
+
+      <div className="status-spoken" aria-live="off">
+        <span className="status-spoken-label">Voice:</span>{' '}
+        <span>{lastSpoken || 'No announcements yet'}</span>
+      </div>
+    </header>
+  );
+}
