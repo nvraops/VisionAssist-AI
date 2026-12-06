@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { BUILD_STAMP } from '../lib/buildInfo';
 import {
   clearDebugEntries,
   getDebugEntries,
@@ -36,7 +37,7 @@ export function DebugPanel({ isOpen, onClose }: DebugPanelProps) {
     >
       <div className="debug-panel-header">
         <span className="debug-panel-title">
-          Debug Log ({entries.length}/20)
+          Debug ({entries.length}/20) • {BUILD_STAMP}
         </span>
         <div className="debug-panel-actions">
           <button

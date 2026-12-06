@@ -15,6 +15,8 @@ export interface SpeakOptions {
 export interface UseSpeechOptions {
   /** Default speech rate when SpeakOptions.rate is omitted. */
   defaultRate?: number;
+  /** Default BCP-47 speech language when SpeakOptions.lang is omitted. */
+  defaultLang?: string;
 }
 
 export interface UseSpeechResult {
@@ -24,11 +26,12 @@ export interface UseSpeechResult {
   isSpeaking: boolean;
   lastSpoken: string;
   speak: (text: string, options?: SpeakOptions) => boolean;
+  repeatLast: () => boolean;
   stop: () => void;
 }
 
 export function useSpeech(speechOptions: UseSpeechOptions = {}): UseSpeechResult {
-  const { defaultRate = 1.05 } = speechOptions;
+  const { defaultRate = 1.05, defaultLang = 'en-US' } = speechOptions;
   const isSupported =
     typeof window !== 'undefined' && 'speechSynthesis' in window;
 
@@ -38,6 +41,9 @@ export function useSpeech(speechOptions: UseSpeechOptions = {}): UseSpeechResult
 
   const isMutedRef = useRef(isMuted);
   const defaultRateRef = useRef(defaultRate);
+  const defaultLangRef = useRef(defaultLang);
+  const lastSpokenRef = useRef('');
+  const lastSpokenLangRef = useRef(defaultLang);
   // Retain active utterances so mobile browsers do not GC them mid-speech.
   const activeUtterancesRef = useRef<Set<SpeechSynthesisUtterance>>(new Set());
 
@@ -48,6 +54,10 @@ export function useSpeech(speechOptions: UseSpeechOptions = {}): UseSpeechResult
   useEffect(() => {
     defaultRateRef.current = defaultRate;
   }, [defaultRate]);
+
+  useEffect(() => {
+    defaultLangRef.current = defaultLang;
+  }, [defaultLang]);
 
   const stop = useCallback(() => {
     if (!isSupported) return;
@@ -74,7 +84,11 @@ export function useSpeech(speechOptions: UseSpeechOptions = {}): UseSpeechResult
       if (isMutedRef.current && !options.force) return false;
 
       const synth = window.speechSynthesis;
-      const { interrupt = false, rate = defaultRateRef.current, lang } = options;
+      const {
+        interrupt = true,
+        rate = defaultRateRef.current,
+        lang = defaultLangRef.current,
+      } = options;
 
       if (interrupt) {
         synth.cancel();
@@ -93,6 +107,8 @@ export function useSpeech(speechOptions: UseSpeechOptions = {}): UseSpeechResult
       }
 
       activeUtterancesRef.current.add(utterance);
+      lastSpokenRef.current = trimmed;
+      lastSpokenLangRef.current = lang;
       setLastSpoken(trimmed);
       setIsSpeaking(true);
 
@@ -117,6 +133,18 @@ export function useSpeech(speechOptions: UseSpeechOptions = {}): UseSpeechResult
     [isSupported],
   );
 
+  const repeatLast = useCallback((): boolean => {
+    const text = lastSpokenRef.current;
+    if (!text) {
+      return false;
+    }
+    return speak(text, {
+      interrupt: true,
+      force: true,
+      lang: lastSpokenLangRef.current,
+    });
+  }, [speak]);
+
   useEffect(() => {
     const utterances = activeUtterancesRef.current;
     return () => {
@@ -134,6 +162,7 @@ export function useSpeech(speechOptions: UseSpeechOptions = {}): UseSpeechResult
     isSpeaking,
     lastSpoken,
     speak,
+    repeatLast,
     stop,
   };
 }

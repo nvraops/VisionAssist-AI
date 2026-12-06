@@ -6,7 +6,12 @@ interface CameraProps {
   isActive: boolean;
   isStarting: boolean;
   detections: SpatialDetection[];
+  mirrored?: boolean;
+  autoPlay?: boolean;
+  muted?: boolean;
+  placeholderTitle?: string;
   placeholderHint?: string;
+  videoAriaLabel?: string;
   children?: ReactNode;
 }
 
@@ -15,7 +20,12 @@ export function Camera({
   isActive,
   isStarting,
   detections,
+  mirrored = false,
+  autoPlay = true,
+  muted = true,
+  placeholderTitle,
   placeholderHint = 'Tap the large Start Look Around button below to begin detecting objects around you.',
+  videoAriaLabel = 'Live rear camera view',
   children,
 }: CameraProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -73,7 +83,8 @@ export function Camera({
 
       for (const det of detections) {
         const [bx, by, bw, bh] = det.bbox;
-        const x = offsetX + bx * scaleX;
+        const rawX = mirrored ? video.videoWidth - (bx + bw) : bx;
+        const x = offsetX + rawX * scaleX;
         const y = offsetY + by * scaleY;
         const w = bw * scaleX;
         const h = bh * scaleY;
@@ -116,21 +127,25 @@ export function Camera({
       drawBoxes();
     });
     observer.observe(container);
+    video.addEventListener('loadedmetadata', drawBoxes);
+    video.addEventListener('resize', drawBoxes);
 
     return () => {
       observer.disconnect();
+      video.removeEventListener('loadedmetadata', drawBoxes);
+      video.removeEventListener('resize', drawBoxes);
     };
-  }, [detections, isActive, videoRef]);
+  }, [detections, isActive, mirrored, videoRef]);
 
   return (
     <main className="camera-stage" ref={containerRef}>
       <video
         ref={videoRef}
-        className={`camera-video ${isActive ? 'is-visible' : ''}`}
+        className={`camera-video ${isActive ? 'is-visible' : ''} ${mirrored ? 'is-mirrored' : ''}`}
         playsInline
-        muted
-        autoPlay
-        aria-label="Live rear camera view"
+        autoPlay={autoPlay}
+        muted={muted}
+        aria-label={videoAriaLabel}
       />
       <canvas
         ref={canvasRef}
@@ -144,7 +159,8 @@ export function Camera({
             ◎
           </div>
           <p className="camera-placeholder-title">
-            {isStarting ? 'Connecting to rear camera…' : 'Camera is stopped'}
+            {placeholderTitle ??
+              (isStarting ? 'Connecting to rear camera…' : 'Camera is stopped')}
           </p>
           <p className="camera-placeholder-hint">{placeholderHint}</p>
         </div>

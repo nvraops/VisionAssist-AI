@@ -26,15 +26,19 @@ export const OBSTACLE_CENTER_END = 2 / 3;
 
 /**
  * Classifies a bounding box center X coordinate into left, center, or right.
+ * When `mirrored` is true (front camera), flips left and right so announcements
+ * match the user's own left and right.
  */
 export function getHorizontalPosition(
   centerX: number,
   frameWidth: number,
+  mirrored = false,
 ): HorizontalPosition {
   if (frameWidth <= 0) {
     return 'center';
   }
-  const normalizedX = centerX / frameWidth;
+  const rawNormalized = centerX / frameWidth;
+  const normalizedX = mirrored ? 1 - rawNormalized : rawNormalized;
   if (normalizedX < LEFT_THRESHOLD) {
     return 'left';
   }
@@ -79,13 +83,14 @@ export function analyzeDetections(
   frameWidth: number,
   frameHeight: number,
   minScore = DEFAULT_MIN_SCORE,
+  mirrored = false,
 ): SpatialDetection[] {
   return detections
     .filter((det) => det.score >= minScore)
     .map((det) => {
       const [x, y, width, height] = det.bbox;
       const centerX = x + width / 2;
-      const position = getHorizontalPosition(centerX, frameWidth);
+      const position = getHorizontalPosition(centerX, frameWidth, mirrored);
       const { distance, areaRatio } = getDistanceBucket(
         width,
         height,

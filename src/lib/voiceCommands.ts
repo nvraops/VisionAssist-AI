@@ -4,7 +4,10 @@ export type VoiceCommand =
   | 'capture'
   | 'stop'
   | 'english'
-  | 'tamil';
+  | 'tamil'
+  | 'color'
+  | 'currency'
+  | 'describe';
 
 /**
  * Parses a recognized speech transcript into a supported VisionAssist command,
@@ -33,6 +36,15 @@ export function parseVoiceCommand(transcript: string): VoiceCommand | null {
   }
   if (/\btamil\b/.test(normalized) || transcript.includes('தமிழ்')) {
     return 'tamil';
+  }
+  if (/\bcolou?r\b/.test(normalized)) {
+    return 'color';
+  }
+  if (/\b(?:rupee|currency|money|note)\b/.test(normalized)) {
+    return 'currency';
+  }
+  if (/\bdescribe(?:\s+scene)?\b/.test(normalized)) {
+    return 'describe';
   }
 
   return null;

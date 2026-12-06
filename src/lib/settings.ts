@@ -1,8 +1,11 @@
+import type { SpeechLanguage } from './speechLocale';
+
 export type SpeechRatePreset = 'slow' | 'normal' | 'fast';
 
 export interface AppSettings {
   speechRate: SpeechRatePreset;
   vibrationEnabled: boolean;
+  speechLanguage: SpeechLanguage;
 }
 
 export const SETTINGS_STORAGE_KEY = 'visionassist_settings';
@@ -16,6 +19,7 @@ export const SPEECH_RATE_VALUES: Record<SpeechRatePreset, number> = {
 export const DEFAULT_SETTINGS: AppSettings = {
   speechRate: 'normal',
   vibrationEnabled: true,
+  speechLanguage: 'en',
 };
 
 export function loadSettings(): AppSettings {
@@ -38,8 +42,14 @@ export function loadSettings(): AppSettings {
       typeof parsed.vibrationEnabled === 'boolean'
         ? parsed.vibrationEnabled
         : DEFAULT_SETTINGS.vibrationEnabled;
+    const speechLanguage: SpeechLanguage =
+      parsed.speechLanguage === 'hi' ||
+      parsed.speechLanguage === 'ta' ||
+      parsed.speechLanguage === 'en'
+        ? parsed.speechLanguage
+        : DEFAULT_SETTINGS.speechLanguage;
 
-    return { speechRate, vibrationEnabled };
+    return { speechRate, vibrationEnabled, speechLanguage };
   } catch {
     return DEFAULT_SETTINGS;
   }

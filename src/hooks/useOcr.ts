@@ -23,6 +23,7 @@ export interface UseOcrResult {
   language: OcrLanguage;
   loadedLanguage: OcrLanguage | null;
   error: string | null;
+  errorRef: React.RefObject<string | null>;
   lastResult: OcrResult | null;
   isRecognizing: boolean;
   setLanguage: (lang: OcrLanguage) => Promise<boolean>;
@@ -31,6 +32,10 @@ export interface UseOcrResult {
     video: HTMLVideoElement | null,
     langOverride?: OcrLanguage,
   ) => Promise<OcrResult | null>;
+  recognizeRawFrame: (
+    video: HTMLVideoElement | null,
+    langOverride?: OcrLanguage,
+  ) => Promise<{ text: string; confidence: number } | null>;
   clearResult: () => void;
 }
 
@@ -114,6 +119,7 @@ export function useOcr(options: UseOcrOptions = {}): UseOcrResult {
   );
   const [progress, setProgress] = useState<number>(sharedWorker ? 100 : 0);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<string | null>(null);
   const [lastResult, setLastResult] = useState<OcrResult | null>(null);
 
   const onProgressSpeakRef = useRef(options.onProgressSpeak);
@@ -165,6 +171,7 @@ export function useOcr(options: UseOcrOptions = {}): UseOcrResult {
 
         const isReinit = sharedWorker !== null;
         setStatus('loading');
+        errorRef.current = null;
         setError(null);
         lastSpokenMilestoneRef.current = -1;
         reportLoadProgress(0, targetLang);
@@ -238,12 +245,22 @@ export function useOcr(options: UseOcrOptions = {}): UseOcrResult {
         await ensureWorker(targetLang);
         return true;
       } catch (err) {
-        const message =
+        const rawMessage =
           err instanceof Error
             ? err.message
             : 'Failed to load OCR text recognition.';
-        logDebugError('ocr', message);
-        setError(message);
+        const isOffline =
+          typeof navigator !== 'undefined' && navigator.onLine === false;
+        const langLabel = targetLang === 'tam' ? 'Tamil' : 'English';
+        const looksLikeFetchError =
+          isOffline ||
+          /network|fetch|failed|load|offline|abort|timeout/i.test(rawMessage);
+        const friendlyMessage = looksLikeFetchError
+          ? `Could not load ${langLabel} OCR pack${isOffline ? ' while offline' : ''}. Connect to the internet once while using ${langLabel} Read Text so it can be cached, then try again.`
+          : `Failed to load ${langLabel} text reader (${rawMessage}). Try again or switch OCR language.`;
+        logDebugError('ocr', friendlyMessage);
+        errorRef.current = friendlyMessage;
+        setError(friendlyMessage);
         setStatus('error');
         return false;
       }
@@ -260,11 +277,11 @@ export function useOcr(options: UseOcrOptions = {}): UseOcrResult {
     [loadOcr],
   );
 
-  const recognizeFrame = useCallback(
+  const recognizeRawFrame = useCallback(
     async (
       video: HTMLVideoElement | null,
       langOverride?: OcrLanguage,
-    ): Promise<OcrResult | null> => {
+    ): Promise<{ text: string; confidence: number } | null> => {
       if (!video) {
         setError('Camera is not active.');
         return null;
@@ -302,20 +319,13 @@ export function useOcr(options: UseOcrOptions = {}): UseOcrResult {
 
         const response = await recognitionPromise;
         activeLogger = null;
-
-        const evaluated = evaluateOcrOutput(
-          response.data.text,
-          response.data.confidence,
-          targetLang,
-        );
-        logDebugEvent(
-          'ocr',
-          `Recognize finished (${targetLang}, confidence=${evaluated.confidence}%, clear=${evaluated.isClear})`,
-        );
-        setLastResult(evaluated);
         setProgress(100);
         setStatus('ready');
-        return evaluated;
+
+        return {
+          text: response.data.text,
+          confidence: Math.round(response.data.confidence),
+        };
       } catch (err) {
         activeLogger = null;
         const message =
@@ -331,6 +341,32 @@ export function useOcr(options: UseOcrOptions = {}): UseOcrResult {
     [ensureWorker],
   );
 
+  const recognizeFrame = useCallback(
+    async (
+      video: HTMLVideoElement | null,
+      langOverride?: OcrLanguage,
+    ): Promise<OcrResult | null> => {
+      const targetLang = langOverride ?? languageRef.current;
+      const raw = await recognizeRawFrame(video, targetLang);
+      if (!raw) {
+        return null;
+      }
+
+      const evaluated = evaluateOcrOutput(
+        raw.text,
+        raw.confidence,
+        targetLang,
+      );
+      logDebugEvent(
+        'ocr',
+        `Recognize finished (${targetLang}, confidence=${evaluated.confidence}%, clear=${evaluated.isClear})`,
+      );
+      setLastResult(evaluated);
+      return evaluated;
+    },
+    [recognizeRawFrame],
+  );
+
   const clearResult = useCallback(() => {
     setLastResult(null);
     setError(null);
@@ -342,11 +378,13 @@ export function useOcr(options: UseOcrOptions = {}): UseOcrResult {
     language,
     loadedLanguage,
     error,
+    errorRef,
     lastResult,
     isRecognizing: status === 'recognizing',
     setLanguage,
     loadOcr,
     recognizeFrame,
+    recognizeRawFrame,
     clearResult,
   };
 }

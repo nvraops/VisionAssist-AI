@@ -1,9 +1,20 @@
+import fs from 'node:fs';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+const packageJson = JSON.parse(
+  fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
+) as { version?: string };
+const appVersion = packageJson.version ?? '0.1.0';
+const buildTimestamp = new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+
 // https://vite.dev/config/
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+    __BUILD_DATE__: JSON.stringify(buildTimestamp),
+  },
   plugins: [
     react(),
     VitePWA({

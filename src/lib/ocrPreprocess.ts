@@ -24,8 +24,8 @@ export function preprocessImageData(data: Uint8ClampedArray): Uint8ClampedArray 
     histogram[lum] += 1;
   }
 
-  const lowTarget = Math.floor(pixelCount * LOW_PERCENTILE);
-  const highTarget = Math.ceil(pixelCount * HIGH_PERCENTILE);
+  const lowTarget = Math.max(1, Math.floor(pixelCount * LOW_PERCENTILE));
+  const highTarget = Math.max(1, Math.ceil(pixelCount * HIGH_PERCENTILE));
 
   let cumulative = 0;
   let lowBound = 0;

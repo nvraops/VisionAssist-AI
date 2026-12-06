@@ -1,4 +1,5 @@
 import type { SpatialDetection } from './spatial';
+import { formatSpatialAnnouncement, type SpeechLanguage } from './speechLocale';
 
 export interface AnnouncementTrackerOptions {
   /** Minimum milliseconds before the same object label can be announced again. */
@@ -13,16 +14,14 @@ const DEFAULT_COOLDOWN_MS = 5000;
 const DEFAULT_ABSENCE_GRACE_MS = 900;
 const DEFAULT_MAX_PER_CYCLE = 2;
 
-function capitalizeLabel(label: string): string {
-  if (!label) return label;
-  return label.charAt(0).toUpperCase() + label.slice(1);
-}
-
 /**
  * Formats a spatial detection into a concise spoken announcement.
  */
-export function formatAnnouncement(detection: SpatialDetection): string {
-  return `${capitalizeLabel(detection.label)}, ${detection.position}, ${detection.distance}`;
+export function formatAnnouncement(
+  detection: SpatialDetection,
+  lang: SpeechLanguage = 'en',
+): string {
+  return formatSpatialAnnouncement(detection, lang);
 }
 
 /**
@@ -48,7 +47,11 @@ export class AnnouncementTracker {
    * Evaluates the current frame's detections and returns phrases to speak
    * for newly appeared objects that have cleared their per-label cooldown.
    */
-  evaluate(detections: SpatialDetection[], now = Date.now()): string[] {
+  evaluate(
+    detections: SpatialDetection[],
+    now = Date.now(),
+    lang: SpeechLanguage = 'en',
+  ): string[] {
     // Expire labels that have been absent longer than the grace window.
     for (const label of Array.from(this.activeLabels)) {
       const lastSeen = this.lastSeenAt.get(label) ?? 0;
@@ -87,7 +90,7 @@ export class AnnouncementTracker {
       }
     }
 
-    return toSpeak.map(formatAnnouncement);
+    return toSpeak.map((det) => formatAnnouncement(det, lang));
   }
 
   /**

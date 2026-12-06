@@ -1,9 +1,13 @@
 import type { DetectorStatus } from '../hooks/useDetector';
 import type { OcrLanguage, OcrStatus } from '../hooks/useOcr';
+import type { InputSource } from './ModeBar';
 
 export type AppMode = 'look-around' | 'visual-only' | 'read-text';
 
 interface StatusBannerProps {
+  source: InputSource;
+  isFileReady: boolean;
+  isFilePlaying: boolean;
   detectorStatus: DetectorStatus;
   loadingProgress: number;
   backend: string | null;
@@ -28,6 +32,9 @@ interface StatusBannerProps {
 }
 
 export function StatusBanner({
+  source,
+  isFileReady,
+  isFilePlaying,
   detectorStatus,
   loadingProgress,
   backend,
@@ -58,6 +65,21 @@ export function StatusBanner({
   if (error) {
     headline = error;
     stateKind = 'error';
+  } else if (source === 'file') {
+    if (detectorStatus === 'loading') {
+      headline = `Loading object detection… ${loadingProgress}%`;
+      stateKind = 'loading';
+      activeProgress = loadingProgress;
+      progressLabel = 'Object detection model loading progress';
+    } else if (isFileReady) {
+      const objLabel =
+        detectionCount === 1 ? '1 object' : `${detectionCount} objects`;
+      headline = `Video File • ${isFilePlaying ? 'Playing' : 'Paused'} • ${objLabel}`;
+      stateKind = 'active';
+    } else {
+      headline = 'Video File — Choose a clip';
+      stateKind = 'idle';
+    }
   } else if (mode === 'read-text') {
     if (ocrStatus === 'loading') {
       const langWord = ocrLanguage === 'tam' ? 'Tamil text reader' : 'text reader';
@@ -109,7 +131,7 @@ export function StatusBanner({
         </div>
 
         <div className="status-right">
-          {mode === 'read-text' ? (
+          {source === 'camera' && mode === 'read-text' ? (
             <div className="status-metrics" aria-label="OCR language">
               <span>OCR: {ocrLanguage.toUpperCase()}</span>
             </div>
@@ -118,7 +140,9 @@ export function StatusBanner({
             detectorStatus === 'ready' && (
               <div className="status-metrics" aria-label="Performance metrics">
                 <span>{backend.toUpperCase()}</span>
-                {isCameraActive && <span>{fps.toFixed(1)} FPS</span>}
+                {(source === 'file' ? isFilePlaying : isCameraActive) && (
+                  <span>{fps.toFixed(1)} FPS</span>
+                )}
               </div>
             )
           )}

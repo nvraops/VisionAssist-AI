@@ -9,6 +9,10 @@ export type DetectorStatus = 'idle' | 'loading' | 'ready' | 'error';
 export interface UseDetectorOptions {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   enabled: boolean;
+  /** Mirror left/right spatial classification (true for front camera). */
+  mirrored?: boolean;
+  /** Keep last detections visible when paused (e.g. paused/seeked video file). */
+  preserveDetections?: boolean;
   /** Target inference rate in milliseconds (~250ms = 4 FPS). */
   intervalMs?: number;
   minScore?: number;
@@ -21,10 +25,20 @@ export interface UseDetectorResult {
   progress: number;
   backend: string | null;
   error: string | null;
+  errorRef: React.RefObject<string | null>;
   detections: SpatialDetection[];
   fps: number;
   loadModel: () => Promise<boolean>;
+  detectOnce: () => Promise<void>;
+  clearDetections: () => void;
 }
+
+type VideoWithFrameCallback = HTMLVideoElement & {
+  requestVideoFrameCallback?: (
+    callback: (now: number, metadata: unknown) => void,
+  ) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+};
 
 const LOCAL_MODEL_URL = '/models/coco-ssd/model.json';
 const LOCAL_MODEL_SCHEME = 'visionassist-local://coco-ssd/model.json';
@@ -42,6 +56,8 @@ let cachedBackend: string | null = null;
 export function useDetector({
   videoRef,
   enabled,
+  mirrored = false,
+  preserveDetections = false,
   intervalMs = 250,
   minScore = 0.5,
   onProgressSpeak,
@@ -53,11 +69,13 @@ export function useDetector({
   const [progress, setProgress] = useState<number>(cachedModel ? 100 : 0);
   const [backend, setBackend] = useState<string | null>(cachedBackend);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<string | null>(null);
   const [detections, setDetections] = useState<SpatialDetection[]>([]);
   const [fps, setFps] = useState<number>(0);
 
   const onProgressSpeakRef = useRef(onProgressSpeak);
   const onDetectionsRef = useRef(onDetections);
+  const mirroredRef = useRef(mirrored);
   const lastSpokenMilestoneRef = useRef<number>(-1);
 
   useEffect(() => {
@@ -67,6 +85,10 @@ export function useDetector({
   useEffect(() => {
     onDetectionsRef.current = onDetections;
   }, [onDetections]);
+
+  useEffect(() => {
+    mirroredRef.current = mirrored;
+  }, [mirrored]);
 
   const reportProgress = useCallback((pct: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(pct)));
@@ -89,6 +111,7 @@ export function useDetector({
     }
 
     setStatus('loading');
+    errorRef.current = null;
     setError(null);
     lastSpokenMilestoneRef.current = -1;
     reportProgress(0);
@@ -165,16 +188,69 @@ export function useDetector({
       setStatus('ready');
       return true;
     } catch (err) {
-      const message =
+      const isOffline =
+        typeof navigator !== 'undefined' && navigator.onLine === false;
+      const rawMessage =
         err instanceof Error
           ? err.message
           : 'Failed to load object detection model.';
-      logDebugError('detector', message);
-      setError(message);
+      const friendlyMessage = isOffline
+        ? 'You are offline and the object detection model is not cached yet. Connect to the internet once, then tap Start again.'
+        : `Object detection model failed to load (${rawMessage}). Check your connection and tap Start again.`;
+      logDebugError('detector', friendlyMessage);
+      errorRef.current = friendlyMessage;
+      setError(friendlyMessage);
       setStatus('error');
       return false;
     }
   }, [reportProgress]);
+
+  const isSinglePassRunningRef = useRef(false);
+
+  const clearDetections = useCallback(() => {
+    setDetections([]);
+    setFps(0);
+  }, []);
+
+  const detectOnce = useCallback(async (): Promise<void> => {
+    if (isSinglePassRunningRef.current) return;
+    const video = videoRef.current;
+    const model = cachedModel;
+    if (
+      !model ||
+      !video ||
+      video.readyState < 2 ||
+      video.videoWidth <= 0 ||
+      video.videoHeight <= 0
+    ) {
+      return;
+    }
+
+    isSinglePassRunningRef.current = true;
+    try {
+      const frameWidth = video.videoWidth;
+      const frameHeight = video.videoHeight;
+      const raw = await model.detect(video, 20, minScore);
+      const spatial = analyzeDetections(
+        raw,
+        frameWidth,
+        frameHeight,
+        minScore,
+        mirroredRef.current,
+      );
+      setDetections(spatial);
+      onDetectionsRef.current?.(spatial, frameWidth);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Object detection failed on frame.';
+      logDebugError('detector', message);
+      setError(message);
+    } finally {
+      isSinglePassRunningRef.current = false;
+    }
+  }, [minScore, videoRef]);
 
   useEffect(() => {
     if (!enabled || status !== 'ready' || !cachedModel) {
@@ -182,14 +258,14 @@ export function useDetector({
     }
 
     let cancelled = false;
-    let rafId = 0;
+    let frameCallbackId = 0;
+    let intervalId = 0;
     let isInferring = false;
     let lastInferenceStart = 0;
     let lastCompletedAt = 0;
 
-    const tick = (now: number) => {
+    const runDetectionStep = (now: number) => {
       if (cancelled) return;
-
       const video = videoRef.current;
       const model = cachedModel;
 
@@ -226,6 +302,7 @@ export function useDetector({
               frameWidth,
               frameHeight,
               minScore,
+              mirroredRef.current,
             );
             setDetections(spatial);
             onDetectionsRef.current?.(spatial, frameWidth);
@@ -244,15 +321,36 @@ export function useDetector({
             isInferring = false;
           });
       }
-
-      rafId = window.requestAnimationFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(tick);
+    const videoEl = videoRef.current as VideoWithFrameCallback | null;
+    if (videoEl && typeof videoEl.requestVideoFrameCallback === 'function') {
+      const onVideoFrame = (now: number) => {
+        if (cancelled) return;
+        runDetectionStep(now);
+        const currentVideo = videoRef.current as VideoWithFrameCallback | null;
+        if (!cancelled && currentVideo?.requestVideoFrameCallback) {
+          frameCallbackId = currentVideo.requestVideoFrameCallback(onVideoFrame);
+        }
+      };
+      frameCallbackId = videoEl.requestVideoFrameCallback(onVideoFrame);
+
+      return () => {
+        cancelled = true;
+        if (frameCallbackId && videoEl.cancelVideoFrameCallback) {
+          videoEl.cancelVideoFrameCallback(frameCallbackId);
+        }
+      };
+    }
+
+    // Interval fallback when requestVideoFrameCallback is unavailable.
+    intervalId = window.setInterval(() => {
+      runDetectionStep(performance.now());
+    }, Math.min(100, intervalMs));
 
     return () => {
       cancelled = true;
-      window.cancelAnimationFrame(rafId);
+      window.clearInterval(intervalId);
     };
   }, [enabled, status, videoRef, intervalMs, minScore]);
 
@@ -261,8 +359,11 @@ export function useDetector({
     progress,
     backend,
     error,
-    detections: enabled ? detections : [],
+    errorRef,
+    detections: enabled || preserveDetections ? detections : [],
     fps: enabled ? fps : 0,
     loadModel,
+    detectOnce,
+    clearDetections,
   };
 }

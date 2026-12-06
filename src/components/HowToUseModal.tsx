@@ -11,11 +11,14 @@ interface HowToUseModalProps {
 
 const HOW_TO_USE_SPEECH = [
   'How to use VisionAssist Lite.',
-  'Look Around mode uses your rear camera to announce newly appeared objects with left, center, or right and near or far cues. Very close objects straight ahead trigger a vibration and alert.',
+  'Look Around mode uses your rear camera by default to announce newly appeared objects with left, center, or right and near or far cues. Very close objects straight ahead trigger a vibration and alert.',
+  'Use Cam Rear or Front to switch lenses, and Repeat Last anytime to replay the last spoken announcement.',
   'Visual Only mode keeps the camera and boxes on screen with voice announcements muted.',
   'Read Text mode captures printed text in English or Tamil and reads it aloud. Tap Stop Speech anytime to silence playback.',
-  'Where supported, tap Voice Command and say look around, read, capture, stop, English, or Tamil.',
-  'Privacy: your camera feed is processed locally on your device and is never uploaded.',
+  'When the camera is active, you can also tap Color or Rupee for color naming and Indian rupee note checks, and Describe if enabled on your server.',
+  'Open Settings to switch speech speed, vibration, or English, Hindi, and Tamil spoken output.',
+  'Video File mode lets you test object detection on a local video clip from your device without uploading it. Speech is off by default and obstacle alerts are disabled for clips.',
+  'Privacy: Look Around, OCR, Color, Rupee, and Video File detection run locally on your device. Only the optional Describe button sends a single photo to the server if enabled.',
   DISCLAIMER_TEXT,
 ].join(' ');
 
@@ -87,12 +90,30 @@ export function HowToUseModal({
               <strong>Voice Commands (if supported):</strong> Tap Voice Command
               and say &ldquo;look around&rdquo;, &ldquo;read&rdquo;,
               &ldquo;capture&rdquo;, &ldquo;stop&rdquo;, &ldquo;English&rdquo;,
-              or &ldquo;Tamil&rdquo;.
+              &ldquo;Tamil&rdquo;, &ldquo;color&rdquo;, &ldquo;rupee&rdquo;, or
+              &ldquo;describe&rdquo;.
+            </li>
+            <li>
+              <strong>Quick Tools, Lens Switch &amp; Repeat Last:</strong> Tap{' '}
+              <strong>Cam: Rear / Front</strong> to switch lenses, or{' '}
+              <strong>Repeat Last</strong> to replay the last spoken message.
+              While the camera is active, tap <strong>Color</strong> or{' '}
+              <strong>Rupee ₹</strong> (and <strong>Describe</strong> if enabled
+              on the server). Open <strong>Settings</strong> to switch spoken
+              output between English, Hindi, and Tamil.
+            </li>
+            <li>
+              <strong>Video File Mode:</strong> Switch the source to{' '}
+              <strong>Video File</strong> to choose a local clip from your
+              device and inspect timestamped object detections with play, pause,
+              seek, loop, optional speech, and copy results.
             </li>
           </ul>
           <p className="guide-disclaimer">
-            <strong>Privacy:</strong> Your camera feed is processed locally on
-            this device and is never uploaded.
+            <strong>Privacy:</strong> Look Around, OCR, Color, Rupee, and Video
+            File detection run locally on your device (videos are never
+            uploaded). Only tapping <strong>Describe</strong> sends a single
+            snapshot to the Vision AI server (requires internet).
           </p>
           <p className="guide-disclaimer">{DISCLAIMER_TEXT}</p>
         </div>

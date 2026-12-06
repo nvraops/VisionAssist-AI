@@ -1,24 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  type AssistBannerData,
+  AssistResultCard,
+} from './components/AssistResultCard';
 import { Camera } from './components/Camera';
 import { DebugPanel } from './components/DebugPanel';
 import { HowToUseModal } from './components/HowToUseModal';
-import { ModeBar } from './components/ModeBar';
+import { type InputSource, ModeBar } from './components/ModeBar';
 import { OcrPanel } from './components/OcrPanel';
 import { SafetyDisclaimer } from './components/SafetyDisclaimer';
 import { SettingsPanel } from './components/SettingsPanel';
 import { type AppMode, StatusBanner } from './components/StatusBanner';
+import { VideoResultsPanel } from './components/VideoResultsPanel';
 import { useCamera } from './hooks/useCamera';
 import { useDetector } from './hooks/useDetector';
 import { useInstallPrompt } from './hooks/useInstallPrompt';
 import { type OcrLanguage, type OcrResult, useOcr } from './hooks/useOcr';
 import { usePwaUpdate } from './hooks/usePwaUpdate';
+import { useSceneDescribe } from './hooks/useSceneDescribe';
 import { useSpeech } from './hooks/useSpeech';
+import { useVideoFile } from './hooks/useVideoFile';
 import { useVoiceCommands } from './hooks/useVoiceCommands';
+import { useWakeLock } from './hooks/useWakeLock';
 import {
   AnnouncementTracker,
   OBSTACLE_ALERT_COOLDOWN_MS,
   ObstacleAlertTracker,
 } from './lib/announce';
+import { formatColorAnnouncement, sampleCenterColor } from './lib/colorDetect';
+import { formatCurrencyResult, identifyRupeeNote } from './lib/currencyDetect';
 import { logDebugEvent } from './lib/debugLog';
 import {
   type AppSettings,
@@ -29,6 +39,17 @@ import {
   vibrateIfEnabled,
 } from './lib/settings';
 import { findObstacleAhead, type SpatialDetection } from './lib/spatial';
+import {
+  getObstacleAlertPhrase,
+  getSpeechBcp47,
+  type SpeechLanguage,
+} from './lib/speechLocale';
+import {
+  buildVideoSummary,
+  createVideoDetectionEntry,
+  formatVideoTimestamp,
+  type VideoDetectionEntry,
+} from './lib/videoResults';
 import type { VoiceCommand } from './lib/voiceCommands';
 import './App.css';
 
@@ -50,11 +71,20 @@ export function App() {
   const [disclaimerAccepted, setDisclaimerAccepted] = useState<boolean>(
     readDisclaimerAccepted,
   );
+  const [source, setSource] = useState<InputSource>('camera');
   const [mode, setMode] = useState<AppMode>('look-around');
   const [isDetectingDesired, setIsDetectingDesired] = useState(false);
   const [isDebugOpen, setIsDebugOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
+  const [isCurrencyScanning, setIsCurrencyScanning] = useState(false);
+  const [isFileSpeechEnabled, setIsFileSpeechEnabled] = useState(false);
+  const [isTabVisible, setIsTabVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
+  );
+  const [assistResult, setAssistResult] = useState<AssistBannerData | null>(null);
+  const [videoEntries, setVideoEntries] = useState<VideoDetectionEntry[]>([]);
+  const [videoCounts, setVideoCounts] = useState<Record<string, number>>({});
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
 
   const announcementTrackerRef = useRef(
@@ -63,12 +93,47 @@ export function App() {
   const obstacleTrackerRef = useRef(
     new ObstacleAlertTracker(OBSTACLE_ALERT_COOLDOWN_MS),
   );
+  const nextVideoEntryIdRef = useRef(1);
+  const lastVideoLogTimeRef = useRef(0);
+  const lastVideoSignatureRef = useRef('');
+  const lastVideoDebugCountRef = useRef(-1);
+  const detectOnceRef = useRef<() => Promise<void>>(() => Promise.resolve());
 
   const speech = useSpeech({
     defaultRate: SPEECH_RATE_VALUES[settings.speechRate],
+    defaultLang: getSpeechBcp47(settings.speechLanguage),
   });
   const camera = useCamera();
+  const videoFile = useVideoFile({
+    onSeekedOrPaused: () => {
+      void detectOnceRef.current();
+    },
+    onFormatError: (message) => {
+      speech.speak(message, { interrupt: true, force: true, lang: 'en-US' });
+    },
+  });
   const install = useInstallPrompt();
+  const sceneDescribe = useSceneDescribe();
+  useWakeLock(source === 'camera' && camera.isActive);
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      const visible = document.visibilityState !== 'hidden';
+      setIsTabVisible(visible);
+      if (!visible) {
+        videoFile.pause();
+        if (camera.isActive || videoFile.isPlaying) {
+          logDebugEvent('visibility', 'Detection paused (tab hidden)');
+        }
+      } else if (camera.isActive || videoFile.isReady) {
+        logDebugEvent('visibility', 'Tab visible');
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [camera.isActive, videoFile]);
   const pwaUpdate = usePwaUpdate({
     onUpdateAvailable: () => {
       speech.speak('Update available, tap to refresh', {
@@ -121,12 +186,67 @@ export function App() {
 
   const handleDetections = useCallback(
     (detections: SpatialDetection[], frameWidth: number) => {
+      if (source === 'file') {
+        const videoTime = videoFile.videoRef.current?.currentTime ?? 0;
+        if (detections.length !== lastVideoDebugCountRef.current) {
+          lastVideoDebugCountRef.current = detections.length;
+          logDebugEvent(
+            'video-file',
+            `Detected ${detections.length} object${detections.length === 1 ? '' : 's'} at ${formatVideoTimestamp(videoTime)}`,
+          );
+        }
+
+        if (detections.length > 0) {
+          const signature = detections
+            .map((d) => `${d.label}:${d.position}:${d.distance}`)
+            .join('|');
+          const now = Date.now();
+          const changed = signature !== lastVideoSignatureRef.current;
+          const elapsed = now - lastVideoLogTimeRef.current;
+
+          if (changed || elapsed >= 1500) {
+            lastVideoSignatureRef.current = signature;
+            lastVideoLogTimeRef.current = now;
+            const entry = createVideoDetectionEntry(
+              nextVideoEntryIdRef.current++,
+              videoTime,
+              detections,
+            );
+            setVideoEntries((prev) => [entry, ...prev].slice(0, 200));
+
+            const uniqueLabels = new Set(detections.map((d) => d.label));
+            setVideoCounts((prev) => {
+              const next = { ...prev };
+              for (const label of uniqueLabels) {
+                next[label] = (next[label] ?? 0) + 1;
+              }
+              return next;
+            });
+          }
+        }
+
+        // Obstacle alert and vibration are disabled in file mode; speech is optional.
+        if (isFileSpeechEnabled) {
+          const phrases = announcementTrackerRef.current.evaluate(
+            detections,
+            Date.now(),
+            settings.speechLanguage,
+          );
+          if (phrases.length > 0) {
+            speech.speak(phrases.join('. '), { force: true });
+          }
+        }
+        return;
+      }
+
       if (mode !== 'look-around') return;
 
       const obstacle = findObstacleAhead(detections, frameWidth);
       if (obstacle && obstacleTrackerRef.current.shouldAlert(true)) {
         vibrateIfEnabled(settings.vibrationEnabled, [120, 60, 120]);
-        speech.speak('Object very close ahead', { interrupt: true });
+        speech.speak(getObstacleAlertPhrase(settings.speechLanguage), {
+          interrupt: true,
+        });
         logDebugEvent(
           'obstacle',
           `Alert: ${obstacle.label} (${Math.round(obstacle.areaRatio * 100)}% frame)`,
@@ -134,29 +254,56 @@ export function App() {
         return;
       }
 
-      const phrases = announcementTrackerRef.current.evaluate(detections);
+      const phrases = announcementTrackerRef.current.evaluate(
+        detections,
+        Date.now(),
+        settings.speechLanguage,
+      );
       if (phrases.length > 0) {
         speech.speak(phrases.join('. '));
       }
     },
-    [mode, settings.vibrationEnabled, speech],
+    [
+      isFileSpeechEnabled,
+      mode,
+      settings.speechLanguage,
+      settings.vibrationEnabled,
+      source,
+      speech,
+      videoFile.videoRef,
+    ],
   );
 
-  // Keep object detection paused while in Read Text mode or while OCR is running.
+  // Keep object detection paused when tab is hidden, in Read Text mode, or while OCR/currency/scene runs.
+  const activeVideoRef = source === 'file' ? videoFile.videoRef : camera.videoRef;
   const detectorEnabled =
-    isDetectingDesired &&
-    camera.isActive &&
-    mode !== 'read-text' &&
-    !ocr.isRecognizing;
+    isTabVisible &&
+    (source === 'file'
+      ? videoFile.isReady && videoFile.isPlaying
+      : isDetectingDesired &&
+        camera.isActive &&
+        mode !== 'read-text' &&
+        !ocr.isRecognizing &&
+        !isCurrencyScanning &&
+        !sceneDescribe.isDescribing);
+
+  const isFrontCameraMirrored =
+    source === 'camera' && camera.facingMode === 'user';
 
   const detector = useDetector({
-    videoRef: camera.videoRef,
+    videoRef: activeVideoRef,
     enabled: detectorEnabled,
+    mirrored: isFrontCameraMirrored,
+    preserveDetections: source === 'file' && videoFile.isReady,
     intervalMs: 250,
     minScore: 0.5,
     onProgressSpeak: handleDetectorProgressSpeak,
     onDetections: handleDetections,
   });
+
+  useEffect(() => {
+    detectOnceRef.current = detector.detectOnce;
+  }, [detector.detectOnce]);
 
   const handleAcceptDisclaimer = useCallback(() => {
     try {
@@ -214,18 +361,16 @@ export function App() {
       setIsDetectingDesired(false);
       if (!cameraOk) {
         camera.stopCamera();
-        if (mode === 'look-around') {
-          speech.speak('Camera could not be started. Check permissions.', {
-            interrupt: true,
-          });
-        }
+        const camMsg =
+          camera.errorRef.current ||
+          'Camera could not be started. Check permissions and try again.';
+        speech.speak(camMsg, { interrupt: true, force: true, lang: 'en-US' });
       } else if (!modelOk) {
         camera.stopCamera();
-        if (mode === 'look-around') {
-          speech.speak('Failed to load object detection model.', {
-            interrupt: true,
-          });
-        }
+        const modelMsg =
+          detector.errorRef.current ||
+          'Object detection model failed to load. Check your connection and tap Start again.';
+        speech.speak(modelMsg, { interrupt: true, force: true, lang: 'en-US' });
       }
       return;
     }
@@ -251,17 +396,25 @@ export function App() {
 
     if (!cameraOk) {
       camera.stopCamera();
-      speech.speak('Camera could not be started. Check permissions.', {
+      const camMsg =
+        camera.errorRef.current ||
+        'Camera could not be started. Check permissions and try again.';
+      speech.speak(camMsg, {
         interrupt: true,
         force: true,
+        lang: 'en-US',
       });
       return;
     }
 
     if (!ocrOk) {
-      speech.speak('Failed to load text reader.', {
+      const ocrMsg =
+        ocr.errorRef.current ||
+        'Failed to load text reader. Check your connection and try again.';
+      speech.speak(ocrMsg, {
         interrupt: true,
         force: true,
+        lang: 'en-US',
       });
       return;
     }
@@ -279,6 +432,7 @@ export function App() {
   }, [camera, speech]);
 
   const handleCaptureOcr = useCallback(async () => {
+    setAssistResult(null);
     speech.speak('Reading text.', { interrupt: true, force: true });
     const result = await ocr.recognizeFrame(camera.videoRef.current);
     if (!result) {
@@ -322,10 +476,14 @@ export function App() {
           force: true,
         });
       } else {
-        speech.speak(`Failed to load ${label} text reader.`, {
-          interrupt: true,
-          force: true,
-        });
+        speech.speak(
+          ocr.errorRef.current || `Failed to load ${label} text reader.`,
+          {
+            interrupt: true,
+            force: true,
+            lang: 'en-US',
+          },
+        );
       }
     },
     [ocr, speech],
@@ -334,6 +492,26 @@ export function App() {
   const handleStopSpeech = useCallback(() => {
     speech.stop();
   }, [speech]);
+
+  const handleSwitchCameraFacing = useCallback(async () => {
+    const nextLabel =
+      camera.facingMode === 'environment' ? 'front' : 'rear';
+    announcementTrackerRef.current.reset();
+    obstacleTrackerRef.current.reset();
+    const ok = await camera.switchFacingMode();
+    if (ok) {
+      speech.speak(`Switched to ${nextLabel} camera.`, {
+        interrupt: true,
+        force: true,
+        lang: 'en-US',
+      });
+    } else {
+      speech.speak(
+        camera.errorRef.current || `Could not switch to ${nextLabel} camera.`,
+        { interrupt: true, force: true, lang: 'en-US' },
+      );
+    }
+  }, [camera, speech]);
 
   const handleModeChange = useCallback(
     async (nextMode: AppMode) => {
@@ -369,10 +547,14 @@ export function App() {
               { interrupt: true, force: true },
             );
           } else {
-            speech.speak('Failed to load text reader.', {
-              interrupt: true,
-              force: true,
-            });
+            speech.speak(
+              ocr.errorRef.current || 'Failed to load text reader.',
+              {
+                interrupt: true,
+                force: true,
+                lang: 'en-US',
+              },
+            );
           }
         }
         return;
@@ -404,6 +586,135 @@ export function App() {
     [settings.vibrationEnabled, speech],
   );
 
+  const handleChangeSpeechLanguage = useCallback(
+    (nextLang: SpeechLanguage) => {
+      setSettings((prev) => {
+        const updated: AppSettings = { ...prev, speechLanguage: nextLang };
+        saveSettings(updated);
+        return updated;
+      });
+      vibrateIfEnabled(settings.vibrationEnabled, 20);
+      logDebugEvent('settings', `Speech language set to ${nextLang}`);
+      const confirmPhrase =
+        nextLang === 'hi'
+          ? 'अब हिंदी में बोला जाएगा।'
+          : nextLang === 'ta'
+            ? 'இனி தமிழில் பேசப்படும்.'
+            : 'Speech language set to English.';
+      speech.speak(confirmPhrase, {
+        interrupt: true,
+        force: true,
+        lang: getSpeechBcp47(nextLang),
+      });
+    },
+    [settings.vibrationEnabled, speech],
+  );
+
+  const handleIdentifyColor = useCallback(() => {
+    ocr.clearResult();
+    const color = camera.videoRef.current
+      ? sampleCenterColor(camera.videoRef.current)
+      : null;
+
+    if (!color) {
+      const msg =
+        settings.speechLanguage === 'hi'
+          ? 'कैमरा फ़्रेम अभी तैयार नहीं है।'
+          : settings.speechLanguage === 'ta'
+            ? 'கேமரா காட்சி இன்னும் தயாராகவில்லை.'
+            : 'Camera frame is not ready yet.';
+      speech.speak(msg, { interrupt: true, force: true });
+      return;
+    }
+
+    const spoken = formatColorAnnouncement(color, settings.speechLanguage);
+    logDebugEvent('color', `${color.nameEn} (${color.hex})`);
+    setAssistResult({
+      kind: 'color',
+      title: `Color • ${color.hex}`,
+      text: spoken,
+      swatchHex: color.hex,
+    });
+    speech.speak(spoken, {
+      interrupt: true,
+      force: true,
+      lang: getSpeechBcp47(settings.speechLanguage),
+    });
+  }, [camera.videoRef, ocr, settings.speechLanguage, speech]);
+
+  const handleIdentifyCurrency = useCallback(async () => {
+    ocr.clearResult();
+    const video = camera.videoRef.current;
+    if (!video) {
+      return;
+    }
+
+    setIsCurrencyScanning(true);
+    const checkingPhrase =
+      settings.speechLanguage === 'hi'
+        ? 'रुपये का नोट जाँच रहे हैं।'
+        : settings.speechLanguage === 'ta'
+          ? 'ரூபாய் நோட்டைச் சரிபார்க்கிறோம்.'
+          : 'Checking currency note.';
+    speech.speak(checkingPhrase, { interrupt: true, force: true });
+
+    try {
+      const centerColor = sampleCenterColor(video);
+      const raw = await ocr.recognizeRawFrame(video, 'eng');
+      const result = identifyRupeeNote({
+        ocrText: raw?.text ?? '',
+        ocrConfidence: raw?.confidence ?? 0,
+        hsl: centerColor,
+      });
+      const text = formatCurrencyResult(result, settings.speechLanguage);
+      logDebugEvent(
+        'currency',
+        `denom=${result.denomination ?? 'none'} (${result.matchedSignal})`,
+      );
+      setAssistResult({
+        kind: 'currency',
+        title: 'Rupee ₹ Note',
+        text,
+      });
+      speech.speak(text, {
+        interrupt: true,
+        force: true,
+        lang: getSpeechBcp47(settings.speechLanguage),
+      });
+    } finally {
+      setIsCurrencyScanning(false);
+    }
+  }, [camera.videoRef, ocr, settings.speechLanguage, speech]);
+
+  const handleDescribeScene = useCallback(async () => {
+    ocr.clearResult();
+    const describingPhrase =
+      settings.speechLanguage === 'hi'
+        ? 'दृश्य का विवरण बना रहे हैं।'
+        : settings.speechLanguage === 'ta'
+          ? 'காட்சியை விவரிக்கிறோம்.'
+          : 'Describing scene.';
+    speech.speak(describingPhrase, { interrupt: true, force: true });
+
+    const outcome = await sceneDescribe.describeFrame(
+      camera.videoRef.current,
+      settings.speechLanguage,
+    );
+    const text = outcome.description ?? outcome.errorMessage;
+    if (!text) return;
+
+    setAssistResult({
+      kind: 'scene',
+      title: outcome.description ? 'Scene Description' : 'Describe Scene',
+      text,
+    });
+    speech.speak(text, {
+      interrupt: true,
+      force: true,
+      lang: getSpeechBcp47(settings.speechLanguage),
+    });
+  }, [camera.videoRef, ocr, sceneDescribe, settings.speechLanguage, speech]);
+
   const handleToggleVibration = useCallback(() => {
     setSettings((prev) => {
       const nextEnabled = !prev.vibrationEnabled;
@@ -424,8 +735,100 @@ export function App() {
     });
   }, [speech]);
 
+  const handleSourceChange = useCallback(
+    (nextSource: InputSource) => {
+      if (nextSource === source) return;
+      speech.stop();
+      announcementTrackerRef.current.reset();
+      obstacleTrackerRef.current.reset();
+      detector.clearDetections();
+      setAssistResult(null);
+      ocr.clearResult();
+
+      if (nextSource === 'file') {
+        setIsDetectingDesired(false);
+        camera.stopCamera();
+        setSource('file');
+        logDebugEvent('source', 'Switched source to Video File');
+        speech.speak('Video file mode. Choose a local video file.', {
+          interrupt: true,
+          force: true,
+          lang: 'en-US',
+        });
+      } else {
+        videoFile.clearFile();
+        setVideoEntries([]);
+        setVideoCounts({});
+        lastVideoSignatureRef.current = '';
+        lastVideoDebugCountRef.current = -1;
+        setSource('camera');
+        logDebugEvent('source', 'Switched source to Camera');
+        speech.speak('Camera mode.', {
+          interrupt: true,
+          force: true,
+          lang: 'en-US',
+        });
+      }
+    },
+    [camera, detector, ocr, source, speech, videoFile],
+  );
+
+  const handleSelectVideoFile = useCallback(
+    async (file: File | null) => {
+      if (!file) return;
+      setVideoEntries([]);
+      setVideoCounts({});
+      lastVideoSignatureRef.current = '';
+      lastVideoLogTimeRef.current = 0;
+      lastVideoDebugCountRef.current = -1;
+      announcementTrackerRef.current.reset();
+      detector.clearDetections();
+
+      videoFile.selectFile(file);
+
+      if (detector.status !== 'ready') {
+        speech.speak('Loading object detection for video file.', {
+          interrupt: true,
+          force: true,
+          lang: 'en-US',
+        });
+        const ok = await detector.loadModel();
+        if (ok) {
+          await detector.detectOnce();
+        }
+      }
+    },
+    [detector, speech, videoFile],
+  );
+
+  const handleToggleFileSpeech = useCallback(() => {
+    setIsFileSpeechEnabled((prev) => {
+      const next = !prev;
+      if (!next) {
+        speech.stop();
+      } else {
+        announcementTrackerRef.current.reset();
+        speech.speak('Clip speech on.', {
+          interrupt: true,
+          force: true,
+          lang: 'en-US',
+        });
+      }
+      logDebugEvent('video-file', `Clip speech ${next ? 'enabled' : 'disabled'}`);
+      return next;
+    });
+  }, [speech]);
+
   const handleVoiceCommand = useCallback(
     async (command: VoiceCommand) => {
+      if (source === 'file') {
+        if (command === 'stop') {
+          videoFile.pause();
+          speech.stop();
+        }
+        return;
+      }
+
       switch (command) {
         case 'look-around':
           if (mode !== 'look-around') {
@@ -474,18 +877,39 @@ export function App() {
           }
           await handleChangeOcrLanguage('tam');
           break;
+        case 'color':
+          if (camera.isActive) {
+            handleIdentifyColor();
+          }
+          break;
+        case 'currency':
+          if (camera.isActive) {
+            await handleIdentifyCurrency();
+          }
+          break;
+        case 'describe':
+          if (camera.isActive && sceneDescribe.isAvailable) {
+            await handleDescribeScene();
+          }
+          break;
       }
     },
     [
       camera,
       handleCaptureOcr,
       handleChangeOcrLanguage,
+      handleDescribeScene,
+      handleIdentifyColor,
+      handleIdentifyCurrency,
       handleModeChange,
       handleStartOcrCamera,
       handleToggleRun,
       isDetectingDesired,
       mode,
+      sceneDescribe.isAvailable,
+      source,
       speech,
+      videoFile,
     ],
   );
 
@@ -509,13 +933,25 @@ export function App() {
     camera.isStarting ||
     (isDetectingDesired && detector.status === 'loading');
   const combinedError =
-    camera.error || (mode === 'read-text' ? ocr.error : detector.error);
+    source === 'file'
+      ? videoFile.error || detector.error
+      : camera.error || (mode === 'read-text' ? ocr.error : detector.error);
+
+  const placeholderTitle =
+    source === 'file'
+      ? videoFile.fileName
+        ? 'Loading video clip…'
+        : 'No video selected'
+      : undefined;
 
   const placeholderHint =
-    mode === 'read-text'
-      ? 'Tap Start Camera to Read Text below, then point at printed text and tap Capture.'
-      : 'Tap the large Start Look Around button below to begin detecting objects around you.';
+    source === 'file'
+      ? 'Tap Choose Video File below to run object detection locally on a video from your device.'
+      : mode === 'read-text'
+        ? 'Tap Start Camera to Read Text below, then point at printed text and tap Capture.'
+        : 'Tap the large Start Look Around button below to begin detecting objects around you.';
 
+  const videoSummary = buildVideoSummary(videoCounts);
   const hasBlockingModal = !disclaimerAccepted || isGuideOpen;
 
   return (
@@ -541,6 +977,9 @@ export function App() {
         aria-hidden={hasBlockingModal}
       >
         <StatusBanner
+          source={source}
+          isFileReady={videoFile.isReady}
+          isFilePlaying={videoFile.isPlaying}
           detectorStatus={detector.status}
           loadingProgress={detector.progress}
           backend={detector.backend}
@@ -604,6 +1043,7 @@ export function App() {
           isOpen={isSettingsOpen}
           settings={settings}
           onChangeSpeechRate={handleChangeSpeechRate}
+          onChangeSpeechLanguage={handleChangeSpeechLanguage}
           onToggleVibration={handleToggleVibration}
           onClose={() => setIsSettingsOpen(false)}
         />
@@ -614,39 +1054,101 @@ export function App() {
         />
 
         <Camera
-          videoRef={camera.videoRef}
-          isActive={camera.isActive}
-          isStarting={camera.isStarting}
+          videoRef={activeVideoRef}
+          isActive={source === 'file' ? videoFile.isReady : camera.isActive}
+          isStarting={source === 'file' ? false : camera.isStarting}
           detections={detector.detections}
+          mirrored={isFrontCameraMirrored}
+          autoPlay={source === 'camera'}
+          muted={source === 'camera' || !isFileSpeechEnabled}
+          placeholderTitle={placeholderTitle}
           placeholderHint={placeholderHint}
+          videoAriaLabel={
+            source === 'file'
+              ? `Loaded local video ${videoFile.fileName ?? ''}`
+              : camera.facingMode === 'user'
+                ? 'Live front camera view (mirrored)'
+                : 'Live rear camera view'
+          }
         >
-          {mode === 'read-text' && ocr.lastResult && (
-            <OcrPanel
-              result={ocr.lastResult}
-              onReadAgain={handleReadOcrAgain}
-              onClear={ocr.clearResult}
+          {source === 'file' && (videoFile.isReady || videoEntries.length > 0) ? (
+            <VideoResultsPanel
+              fileName={videoFile.fileName}
+              summary={videoSummary}
+              entries={videoEntries}
+              onClear={() => {
+                setVideoEntries([]);
+                setVideoCounts({});
+                lastVideoSignatureRef.current = '';
+              }}
             />
+          ) : assistResult ? (
+            <AssistResultCard
+              result={assistResult}
+              onReadAgain={(text) =>
+                speech.speak(text, {
+                  interrupt: true,
+                  force: true,
+                  lang: getSpeechBcp47(settings.speechLanguage),
+                })
+              }
+              onClear={() => setAssistResult(null)}
+            />
+          ) : (
+            mode === 'read-text' &&
+            ocr.lastResult && (
+              <OcrPanel
+                result={ocr.lastResult}
+                onReadAgain={handleReadOcrAgain}
+                onClear={ocr.clearResult}
+              />
+            )
           )}
         </Camera>
 
         <ModeBar
+          source={source}
           isRunning={isRunning}
           isBusy={isBusy}
           isCameraActive={camera.isActive}
           isCameraStarting={camera.isStarting}
+          facingMode={camera.facingMode}
           mode={mode}
           ocrStatus={ocr.status}
           ocrLanguage={ocr.language}
           isSpeaking={speech.isSpeaking}
+          hasLastSpoken={Boolean(speech.lastSpoken)}
           vibrationEnabled={settings.vibrationEnabled}
           voiceSupported={voice.isSupported}
           isListening={voice.isListening}
+          isDescribing={sceneDescribe.isDescribing || isCurrencyScanning}
+          isDescribeAvailable={sceneDescribe.isAvailable}
+          fileName={videoFile.fileName}
+          isFileReady={videoFile.isReady}
+          isFilePlaying={videoFile.isPlaying}
+          isFileLooping={videoFile.isLooping}
+          isFileSpeechEnabled={isFileSpeechEnabled}
+          fileCurrentTime={videoFile.currentTime}
+          fileDuration={videoFile.duration}
+          onSourceChange={handleSourceChange}
+          onSwitchCameraFacing={() => void handleSwitchCameraFacing()}
+          onRepeatLast={() => {
+            speech.repeatLast();
+          }}
+          onSelectVideoFile={(file) => void handleSelectVideoFile(file)}
+          onToggleFilePlayPause={() => void videoFile.togglePlayPause()}
+          onSeekFile={videoFile.seekTo}
+          onToggleFileLoop={() => videoFile.setLooping(!videoFile.isLooping)}
+          onToggleFileSpeech={handleToggleFileSpeech}
           onToggleRun={handleToggleRun}
           onStartOcrCamera={handleStartOcrCamera}
           onStopCamera={handleStopOcrCamera}
           onCaptureOcr={handleCaptureOcr}
           onStopSpeech={handleStopSpeech}
           onChangeOcrLanguage={handleChangeOcrLanguage}
+          onIdentifyColor={handleIdentifyColor}
+          onIdentifyCurrency={() => void handleIdentifyCurrency()}
+          onDescribeScene={() => void handleDescribeScene()}
           onToggleVoice={voice.toggleListening}
           onModeChange={handleModeChange}
         />
